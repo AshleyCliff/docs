@@ -1,0 +1,16 @@
+name: 'Test the Getting Started tutorial with Spread'
+
+on:
+    workflow_dispatch:
+    pull_request:
+        paths:
+            - 'getting-started.md'
+
+jobs:
+    create-run-spread:
+        uses: ./.github/workflows/docs_spread.yaml
+        secrets: inherit
+        with:
+          input-file: getting-started.md
+          output-dir: tests/spread/tutorial/
+          spread-job: multipass:ubuntu-24.04:tests/spread/tutorial

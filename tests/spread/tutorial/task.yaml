@@ -1,0 +1,24 @@
+summary: Tutorial test
+
+kill-timeout: 90m
+
+execute: |
+  juju add-model slurm localhost
+  juju deploy slurmctld \
+    --base "ubuntu@24.04" \
+    --channel "edge" \
+    --constraints="virt-type=virtual-machine"
+
+  juju deploy slurmd tutorial-partition \
+    --num-units 2 \
+    --base "ubuntu@24.04" \
+    --channel "edge" \
+    --config default-node-state=idle \
+    --constraints="virt-type=virtual-machine"
+
+  juju deploy sackd \
+    --base "ubuntu@24.04" \
+    --channel "edge" \
+    --constraints="virt-type=virtual-machine"
+  juju integrate slurmctld sackd
+  juju integrate slurmctld tutorial-partition

@@ -1,0 +1,93 @@
+project: charmed-hpc-docs
+
+# The base directory on the remote system where the project content is pushed.
+path: /charmed-hpc-docs
+
+backends:
+  # The tutorial's foundation is a Multipass VM configured by the cloud-init
+  # file reuse/tutorial/charmed-hpc-tutorial-cloud-init.yml, which installs and
+  # bootstraps Juju + LXD and writes the workload files into /home/ubuntu.
+  #
+  # Spread has no native Multipass backend, so the AdHoc backend is used to
+  # script the same launch/delete lifecycle the tutorial performs by hand. This
+  # reproduces the exact environment the extracted tutorial commands expect.
+  multipass:
+    type: adhoc
+    # multipass launch/delete run locally on the host running Spread.
+    allocate: |
+      # Each system gets a unique instance name so parallel runs don't clash.
+      INSTANCE="spread-$RANDOM"
+
+      # Provision the Multipass VM with the tutorial's cloud-init, matching the
+      # resources listed in the tutorial prerequisites (8 CPUs, 16G RAM, 40G).
+      multipass launch 24.04 \
+        --name "$INSTANCE" \
+        --cloud-init ./reuse/tutorial/charmed-hpc-tutorial-cloud-init.yml \
+        --memory 16G --disk 40G --cpus 8 --timeout 1000
+
+      # Record the instance name so discard can find and remove it later.
+      echo "$INSTANCE" > "$SPREAD_SYSTEM.instance"
+
+      # Wait for cloud-init to finish so Juju + LXD are fully bootstrapped and
+      # the workload files are written before any task runs.
+      multipass exec "$INSTANCE" -- cloud-init status --wait
+
+      # Enable PasswordAuthentication for root over SSH.
+      multipass exec "$INSTANCE" -- \
+        sudo sh -c "echo ${SPREAD_SYSTEM_USERNAME}:${SPREAD_SYSTEM_PASSWORD} | sudo chpasswd"
+      multipass exec "$INSTANCE" -- \
+        sudo sh -c \
+        "if [ -d /etc/ssh/sshd_config.d/ ]
+        then
+          echo 'PasswordAuthentication yes' > /etc/ssh/sshd_config.d/10-spread.conf
+          echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config.d/10-spread.conf
+        else
+          sed -i /etc/ssh/sshd_config -E -e 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' -e 's/^#?PermitRootLogin.*/PermitRootLogin yes/'
+        fi"
+      multipass exec "$INSTANCE" -- \
+        sudo systemctl restart ssh
+
+      # Hand the VM's IP address back to Spread to establish the SSH session.
+      ADDRESS "$(multipass info "$INSTANCE" --format csv | awk -F, 'NR==2{print $3}'):22"
+    # prepare: |
+    #   # Idempotent so that -reuse runs don't clobber root's existing state.
+    #   if [ ! -d /root/.local/share/juju ]; then
+    #     mkdir -p /root/.local/share
+    #     cp -r /home/ubuntu/.local/share/juju /root/.local/share/juju
+    #     # The copy must be owned by root and writable: juju creates its ssh key
+    #     # directory on first use and fails with EACCES otherwise.
+    #     chown -R root:root /root/.local
+    #   fi
+
+    #   # Confirm root can talk to the bootstrapped controller before tasks run.
+    #   juju controllers
+    discard: |
+      INSTANCE="$(cat "$SPREAD_SYSTEM.instance")"
+      multipass delete --purge "$INSTANCE"
+      rm -f "$SPREAD_SYSTEM.instance"
+    systems:
+      # The cloud-init image ships the "ubuntu" user with password-less sudo,
+      # which Spread uses to run scripts as root.
+      - ubuntu-24.04-64:
+          workers: 1
+          username: ubuntu
+          password: ubuntu
+
+suites:
+  tests/spread/:
+    summary: Charmed HPC documentation tutorials
+
+    # No prepare/restore setup is needed: the Multipass cloud-init already
+    # installs Juju + LXD, bootstraps the charmed-hpc-controller, and writes the
+    # workload files into /home/ubuntu. The extracted tutorial commands run
+    # against that ready-made foundation.
+    systems:
+      - ubuntu-24.04-64
+    # Surface diagnostics when a task fails.
+    debug-each: |
+      juju status --relations || true
+      juju debug-log --limit 100 || true
+
+    # Wait generously per command; deploying a full cluster is slow.
+    kill-timeout: 90m
+    warn-timeout: 10m
